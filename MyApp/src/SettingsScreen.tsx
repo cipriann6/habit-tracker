@@ -10,8 +10,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from './AppContext';
+import { useAuth } from './AuthContext';
 import { formatTime, getChallengeStatus, toDateStr, updateCompletion } from './utils';
 import { requestPermission, scheduleAllNotifications, cancelReminders } from './notifications';
+import { forceRefreshNudge, getReflectionSummary, clearCoachingCache } from './lib/aiCoach';
 import { COLORS, DARK_COLORS } from './theme';
 import { Habit } from './types';
 
@@ -30,8 +32,11 @@ export function SettingsScreen() {
     devOffset, setDevOffset,
     resetAllData,
   } = useApp();
+  const { user, signOut } = useAuth();
   const C = isDarkMode ? DARK_COLORS : COLORS;
   const [toggling, setToggling] = useState(false);
+  const [aiOutput, setAiOutput] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
 
   async function toggleNotifications(enabled: boolean) {
     if (toggling) return;
@@ -86,6 +91,64 @@ export function SettingsScreen() {
     if (notificationsEnabled) await scheduleAllNotifications(updated, morningTime, eveningTime);
   }
 
+  function simulate30DaysFull() {
+    if (habits.length === 0) { Alert.alert('No habits', 'Add some habits first.'); return; }
+    const today = new Date();
+    const updatedHabits = habits.map(habit => {
+      let completions = [...habit.completions];
+      for (let i = 0; i < 30; i++) {
+        const d = new Date(today);
+        d.setDate(d.getDate() - i);
+        completions = updateCompletion(completions, toDateStr(d), habit.targetCount);
+      }
+      return { ...habit, completions };
+    });
+    saveHabits(updatedHabits);
+    Alert.alert('Done!', '30 days of 100% completion added to all habits.');
+  }
+
+  function simulate30DaysMixed() {
+    if (habits.length === 0) { Alert.alert('No habits', 'Add some habits first.'); return; }
+    const today = new Date();
+    const updatedHabits = habits.map(habit => {
+      let completions = [...habit.completions];
+      for (let i = 0; i < 30; i++) {
+        if (i % 2 === 0) {
+          const d = new Date(today);
+          d.setDate(d.getDate() - i);
+          completions = updateCompletion(completions, toDateStr(d), habit.targetCount);
+        }
+      }
+      return { ...habit, completions };
+    });
+    saveHabits(updatedHabits);
+    Alert.alert('Done!', '~50% mixed completion over 30 days added to all habits.');
+  }
+
+  function simulateChallengeComplete() {
+    const activeChallenge = habits.find(h => {
+      const s = getChallengeStatus(h);
+      return s && !s.isComplete && !s.isExpired;
+    });
+    if (!activeChallenge || !activeChallenge.challengeStartDate || !activeChallenge.challengeDays) {
+      Alert.alert('No active challenge', 'Create a habit with a challenge first.');
+      return;
+    }
+    let completions = [...activeChallenge.completions];
+    for (let i = 0; i < activeChallenge.challengeDays; i++) {
+      const d = new Date(activeChallenge.challengeStartDate + 'T00:00:00');
+      d.setDate(d.getDate() + i);
+      completions = updateCompletion(completions, toDateStr(d), activeChallenge.targetCount);
+    }
+    const updatedHabits = habits.map(h => h.id === activeChallenge.id ? { ...h, completions } : h);
+    saveHabits(updatedHabits);
+    setDevOffset(activeChallenge.challengeDays - 1);
+    Alert.alert(
+      '🏆 Challenge complete!',
+      `All ${activeChallenge.challengeDays} days filled for "${activeChallenge.emoji} ${activeChallenge.name}". Go to Today tab to see the result.`,
+    );
+  }
+
   function simulateChallengeSetup() {
     const activeChallenge = habits.find(h => {
       const s = getChallengeStatus(h);
@@ -109,6 +172,21 @@ export function SettingsScreen() {
       '🎯 Ready to test!',
       `Days 1–${lastDay} are filled. Date is now set to day ${activeChallenge.challengeDays}.\n\nGo to Today tab and tap "${activeChallenge.emoji} ${activeChallenge.name}" to trigger the challenge celebration!`,
     );
+  }
+
+  async function runAiTest(type: 'nudge' | 'week' | 'month') {
+    setAiLoading(true);
+    setAiOutput('');
+    try {
+      const msg = type === 'nudge'
+        ? await forceRefreshNudge()
+        : await getReflectionSummary(type === 'week' ? 'week' : 'month', true);
+      setAiOutput(msg);
+    } catch (err: any) {
+      setAiOutput(`Error: ${err.message}`);
+    } finally {
+      setAiLoading(false);
+    }
   }
 
   function resetAll() {
@@ -262,6 +340,36 @@ export function SettingsScreen() {
 
               {divider}
 
+              <TouchableOpacity style={styles.row} onPress={simulate30DaysFull}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTitle, { color: C.dark }]}>Simulate 30 days (100%)</Text>
+                  <Text style={[styles.rowSub, { color: C.gray }]}>All habits fully completed every day</Text>
+                </View>
+                <Text style={{ fontSize: 18 }}>✅</Text>
+              </TouchableOpacity>
+
+              {divider}
+
+              <TouchableOpacity style={styles.row} onPress={simulate30DaysMixed}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTitle, { color: C.dark }]}>Simulate 30 days (mixed ~50%)</Text>
+                  <Text style={[styles.rowSub, { color: C.gray }]}>Alternating days completed across all habits</Text>
+                </View>
+                <Text style={{ fontSize: 18 }}>📊</Text>
+              </TouchableOpacity>
+
+              {divider}
+
+              <TouchableOpacity style={styles.row} onPress={simulateChallengeComplete}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTitle, { color: C.dark }]}>Simulate full challenge completion</Text>
+                  <Text style={[styles.rowSub, { color: C.gray }]}>Fill all challenge days including last</Text>
+                </View>
+                <Text style={{ fontSize: 18 }}>🏆</Text>
+              </TouchableOpacity>
+
+              {divider}
+
               <TouchableOpacity style={styles.row} onPress={simulateChallengeSetup}>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.rowTitle, { color: C.dark }]}>Simulate challenge end</Text>
@@ -276,8 +384,64 @@ export function SettingsScreen() {
                 <Text style={[styles.rowTitle, { color: '#FF3B30' }]}>Reset all data</Text>
               </TouchableOpacity>
             </View>
+
+            <Text style={[styles.sectionLabel, { color: C.gray }]}>🤖 AI Testing</Text>
+            <View style={[styles.card, { backgroundColor: C.card }]}>
+              <View style={[styles.row, { gap: 8 }]}>
+                {(['nudge', 'week', 'month'] as const).map(type => (
+                  <TouchableOpacity
+                    key={type}
+                    style={[styles.aiTestBtn, { backgroundColor: COLORS.purple + (aiLoading ? '66' : 'ff') }]}
+                    onPress={() => runAiTest(type)}
+                    disabled={aiLoading}
+                  >
+                    <Text style={styles.aiTestBtnText}>
+                      {type === 'nudge' ? '🤖 Nudge' : type === 'week' ? '📊 Week' : '📅 Month'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              {aiLoading && (
+                <View style={{ padding: 14, paddingTop: 0 }}>
+                  <Text style={[styles.rowSub, { color: C.gray }]}>Asking Claude...</Text>
+                </View>
+              )}
+              {aiOutput ? (
+                <View style={[styles.aiOutputBox, { borderColor: C.border2 }]}>
+                  <Text style={[styles.aiOutputText, { color: C.dark }]}>{aiOutput}</Text>
+                  <TouchableOpacity onPress={() => setAiOutput('')}>
+                    <Text style={[styles.rowSub, { color: C.gray, marginTop: 8 }]}>Dismiss</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+              {divider}
+              <TouchableOpacity style={styles.row} onPress={async () => { await clearCoachingCache(); setAiOutput('Local coaching cache cleared.'); }}>
+                <Text style={[styles.rowSub, { color: C.gray }]}>Clear local coaching cache</Text>
+              </TouchableOpacity>
+            </View>
           </>
         )}
+
+        <Text style={[styles.sectionLabel, { color: C.gray }]}>Account</Text>
+        <View style={[styles.card, { backgroundColor: C.card }]}>
+          <View style={styles.row}>
+            <Text style={[styles.rowSub, { color: C.gray }]} numberOfLines={1}>
+              {user?.email ?? ''}
+            </Text>
+          </View>
+          {divider}
+          <TouchableOpacity
+            style={styles.row}
+            onPress={() =>
+              Alert.alert('Sign out', 'Your habits are saved in the cloud.', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Sign out', style: 'destructive', onPress: () => signOut().catch(() => {}) },
+              ])
+            }
+          >
+            <Text style={[styles.rowTitle, { color: '#FF3B30' }]}>Sign out</Text>
+          </TouchableOpacity>
+        </View>
 
         <Text style={[styles.sectionLabel, { color: C.gray }]}>About</Text>
         <View style={[styles.card, { backgroundColor: C.card }]}>
@@ -325,4 +489,8 @@ const styles = StyleSheet.create({
   stepBtn: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   stepBtnText: { fontSize: 18, fontWeight: '400' },
   stepVal: { fontSize: 13, fontWeight: '700', minWidth: 28, textAlign: 'center' },
+  aiTestBtn: { flex: 1, paddingVertical: 9, borderRadius: 10, alignItems: 'center' },
+  aiTestBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  aiOutputBox: { margin: 14, marginTop: 0, padding: 14, borderRadius: 12, borderWidth: 1 },
+  aiOutputText: { fontSize: 13, lineHeight: 20 },
 });

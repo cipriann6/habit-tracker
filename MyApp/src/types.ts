@@ -20,6 +20,7 @@ export interface Habit {
 }
 
 export type RootStackParamList = {
+  Auth: undefined;
   Onboarding: undefined;
   HabitPicker: undefined;
   Main: undefined;

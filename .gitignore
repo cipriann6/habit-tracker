@@ -2,6 +2,14 @@
 .claude/settings.local.json
 MyApp/.claude/
 
+# Environment variables
+.env
+.env.local
+.env.production
+.env.production.local
+.env.development.local
+.env*.local
+
 # Expo / React Native
 MyApp/node_modules/
 MyApp/.expo/

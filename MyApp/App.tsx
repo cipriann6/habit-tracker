@@ -7,7 +7,9 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
 
+import { AuthProvider, useAuth } from './src/AuthContext';
 import { AppProvider, useApp } from './src/AppContext';
+import { AuthScreen } from './src/AuthScreen';
 import { HomeScreen } from './src/HomeScreen';
 import { StatsScreen } from './src/StatsScreen';
 import { LogScreen } from './src/LogScreen';
@@ -64,26 +66,37 @@ function TabNavigator() {
 
 function RootNavigator() {
   const { loaded, hasSeenOnboarding, isDarkMode } = useApp();
+  const { user, authLoading } = useAuth();
   const C = isDarkMode ? DARK_COLORS : COLORS;
 
-  if (!loaded) {
+  // Show a blank screen while local storage and auth session are both loading.
+  if (!loaded || authLoading) {
     return <View style={{ flex: 1, backgroundColor: C.bg }} />;
   }
 
   return (
     <NavigationContainer>
-      <Stack.Navigator
-        initialRouteName={hasSeenOnboarding ? 'Main' : 'Onboarding'}
-        screenOptions={{ headerShown: false }}
-      >
-        <Stack.Screen name="Onboarding" component={OnboardingScreen} />
-        <Stack.Screen name="HabitPicker" component={HabitPickerScreen} />
-        <Stack.Screen name="Main" component={TabNavigator} />
-        <Stack.Screen
-          name="AddHabit"
-          component={AddHabitModal}
-          options={{ presentation: 'modal' }}
-        />
+      <Stack.Navigator screenOptions={{ headerShown: false }}>
+        {!user ? (
+          // Not authenticated — show auth screen only.
+          <Stack.Screen name="Auth" component={AuthScreen} />
+        ) : (
+          // Authenticated — show onboarding flow or main app.
+          <>
+            {!hasSeenOnboarding && (
+              <>
+                <Stack.Screen name="Onboarding" component={OnboardingScreen} />
+                <Stack.Screen name="HabitPicker" component={HabitPickerScreen} />
+              </>
+            )}
+            <Stack.Screen name="Main" component={TabNavigator} />
+            <Stack.Screen
+              name="AddHabit"
+              component={AddHabitModal}
+              options={{ presentation: 'modal' }}
+            />
+          </>
+        )}
       </Stack.Navigator>
     </NavigationContainer>
   );
@@ -101,10 +114,12 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <AppProvider>
-        <ThemedStatusBar />
-        <RootNavigator />
-      </AppProvider>
+      <AuthProvider>
+        <AppProvider>
+          <ThemedStatusBar />
+          <RootNavigator />
+        </AppProvider>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Modal,
   ScrollView,
@@ -11,7 +12,10 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { COLORS, DARK_COLORS } from './theme';
 import { useApp } from './AppContext';
+import { useAuth } from './AuthContext';
 import { playPop } from './audio';
+import { getCachedNudge, refreshCoachingNudge, getReflectionSummary } from './lib/aiCoach';
+import { scheduleCoachingNotification } from './notifications';
 
 interface Quote {
   text: string;
@@ -64,6 +68,12 @@ const CATEGORY_COLORS: Record<string, string> = {
   Mindset: COLORS.orange,
 };
 
+const CATEGORY_EMOJIS: Record<string, string> = {
+  Discipline: '🎯',
+  Consistency: '🔄',
+  Mindset: '🧠',
+};
+
 function getRandomQuote(): { quote: Quote; category: string } {
   const category = CATEGORIES[Math.floor(Math.random() * CATEGORIES.length)];
   const list = QUOTES[category];
@@ -73,15 +83,83 @@ function getRandomQuote(): { quote: Quote; category: string } {
 
 export function MotivationScreen() {
   const { isDarkMode } = useApp();
+  const { user } = useAuth();
   const C = isDarkMode ? DARK_COLORS : COLORS;
+
   const [selectedCategory, setSelectedCategory] = useState(CATEGORIES[0]);
   const [showPopup, setShowPopup] = useState(true);
   const [popupContent] = useState(() => getRandomQuote());
   const fadeAnim = useRef(new Animated.Value(0)).current;
 
+  const [nudge, setNudge] = useState('');
+  const [nudgeLoading, setNudgeLoading] = useState(false);
+  const [nudgeError, setNudgeError] = useState('');
+  const [nudgeHidden, setNudgeHidden] = useState(false);
+
+  const [reflection, setReflection] = useState('');
+  const [reflectionLoading, setReflectionLoading] = useState(false);
+  const [reflectionError, setReflectionError] = useState('');
+  const [reflectionPeriod, setReflectionPeriod] = useState<'week' | 'month'>('week');
+  const [reflectionHidden, setReflectionHidden] = useState(false);
+
   useEffect(() => {
     Animated.timing(fadeAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start();
-  }, []);
+  }, [fadeAnim]);
+
+  // Stale-while-revalidate: show cached nudge immediately, refresh in background if stale
+  useEffect(() => {
+    if (!user) return;
+    getCachedNudge().then(async (cached) => {
+      if (cached) {
+        setNudge(cached.message);
+        if (cached.fresh) return;
+      } else {
+        setNudgeLoading(true);
+      }
+      try {
+        const msg = await refreshCoachingNudge();
+        setNudge(msg);
+        void scheduleCoachingNotification();
+      } catch (e) {
+        if (!cached) setNudgeError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setNudgeLoading(false);
+      }
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  useEffect(() => {
+    setReflection('');
+    setReflectionError('');
+  }, [reflectionPeriod]);
+
+  async function handleRefreshNudge() {
+    setNudgeLoading(true);
+    setNudgeError('');
+    try {
+      const msg = await refreshCoachingNudge();
+      setNudge(msg);
+      void scheduleCoachingNotification();
+    } catch (e) {
+      setNudgeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setNudgeLoading(false);
+    }
+  }
+
+  async function fetchReflection() {
+    setReflectionLoading(true);
+    setReflectionError('');
+    setReflection('');
+    try {
+      setReflection(await getReflectionSummary(reflectionPeriod));
+    } catch (e) {
+      setReflectionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReflectionLoading(false);
+    }
+  }
 
   const categoryColor = CATEGORY_COLORS[selectedCategory];
 
@@ -98,6 +176,98 @@ export function MotivationScreen() {
           Come back here whenever you need a boost. 💪
         </Text>
 
+        {user && (
+          <>
+            {/* AI Coach nudge — auto-loaded, stale-while-revalidate */}
+            <View style={[styles.aiCard, { backgroundColor: C.card }]}>
+              <View style={styles.aiCardHeader}>
+                <Text style={styles.aiCardEmoji}>🤖</Text>
+                <Text style={[styles.aiCardTitle, { color: C.dark }]}>AI Coach</Text>
+                <TouchableOpacity
+                  onPress={handleRefreshNudge}
+                  disabled={nudgeLoading}
+                  style={styles.refreshBtn}
+                >
+                  <Text style={[styles.refreshText, { color: COLORS.purple }]}>
+                    {nudgeLoading ? '...' : '↻ Refresh'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setNudgeHidden(h => !h)} style={styles.refreshBtn}>
+                  <Text style={[styles.refreshText, { color: C.gray }]}>
+                    {nudgeHidden ? '▾ Show' : '▴ Hide'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {!nudgeHidden && (
+                nudgeLoading && !nudge ? (
+                  <ActivityIndicator size="small" color={COLORS.purple} style={styles.loader} />
+                ) : nudgeError ? (
+                  <Text style={[styles.aiError, { color: C.gray }]}>{nudgeError}</Text>
+                ) : nudge ? (
+                  <Text style={[styles.aiMessage, { color: C.dark }]}>{nudge}</Text>
+                ) : null
+              )}
+            </View>
+
+            {/* Reflection — on-demand, always fetches fresh */}
+            <View style={[styles.aiCard, { backgroundColor: C.card }]}>
+              <View style={styles.aiCardHeader}>
+                <Text style={styles.aiCardEmoji}>📊</Text>
+                <Text style={[styles.aiCardTitle, { color: C.dark }]}>Reflection</Text>
+                <TouchableOpacity onPress={() => setReflectionHidden(h => !h)} style={styles.refreshBtn}>
+                  <Text style={[styles.refreshText, { color: C.gray }]}>
+                    {reflectionHidden ? '▾ Show' : '▴ Hide'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {!reflectionHidden && (
+                <>
+                  <View style={styles.periodToggle}>
+                    {(['week', 'month'] as const).map(p => (
+                      <TouchableOpacity
+                        key={p}
+                        style={[
+                          styles.periodBtn,
+                          { borderColor: C.border2 },
+                          reflectionPeriod === p && { backgroundColor: COLORS.purple, borderColor: COLORS.purple },
+                        ]}
+                        onPress={() => setReflectionPeriod(p)}
+                        disabled={reflectionLoading}
+                      >
+                        <Text
+                          style={[
+                            styles.periodBtnText,
+                            { color: C.gray },
+                            reflectionPeriod === p && { color: '#fff' },
+                          ]}
+                        >
+                          {p === 'week' ? 'This Week' : 'This Month'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  {reflectionLoading ? (
+                    <ActivityIndicator size="small" color={COLORS.purple} style={styles.loader} />
+                  ) : reflectionError ? (
+                    <Text style={[styles.aiError, { color: C.gray }]}>{reflectionError}</Text>
+                  ) : reflection ? (
+                    <Text style={[styles.aiMessage, { color: C.dark }]}>{reflection}</Text>
+                  ) : null}
+                  <TouchableOpacity
+                    onPress={fetchReflection}
+                    disabled={reflectionLoading}
+                    style={[styles.generateBtn, { backgroundColor: COLORS.purple }]}
+                  >
+                    <Text style={styles.generateBtnText}>
+                      {reflectionLoading ? 'Generating...' : reflection ? '↻ Regenerate' : '✨ Generate Reflection'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          </>
+        )}
+
         <View style={styles.tabs}>
           {CATEGORIES.map(cat => (
             <TouchableOpacity
@@ -110,7 +280,7 @@ export function MotivationScreen() {
               onPress={() => setSelectedCategory(cat)}
             >
               <Text style={[styles.tabText, { color: C.gray }, selectedCategory === cat && styles.tabTextActive]}>
-                {cat}
+                {CATEGORY_EMOJIS[cat]} {cat}
               </Text>
             </TouchableOpacity>
           ))}
@@ -161,6 +331,24 @@ const styles = StyleSheet.create({
   content: { padding: 24, paddingBottom: 48 },
   screenTitle: { fontSize: 28, fontWeight: '800', letterSpacing: -0.5, marginBottom: 4 },
   screenSub: { fontSize: 14, marginBottom: 20 },
+  aiCard: {
+    borderRadius: 20, padding: 20, marginBottom: 16,
+    shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 }, elevation: 2,
+  },
+  aiCardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
+  aiCardEmoji: { fontSize: 20, marginRight: 8 },
+  aiCardTitle: { fontSize: 17, fontWeight: '800', flex: 1 },
+  refreshBtn: { paddingVertical: 4, paddingHorizontal: 8 },
+  refreshText: { fontSize: 14, fontWeight: '700' },
+  loader: { marginVertical: 8 },
+  aiMessage: { fontSize: 15, lineHeight: 24 },
+  aiError: { fontSize: 14, fontStyle: 'italic', marginVertical: 4 },
+  periodToggle: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  periodBtn: { flex: 1, paddingVertical: 9, borderRadius: 12, alignItems: 'center', borderWidth: 1.5 },
+  periodBtnText: { fontSize: 13, fontWeight: '600' },
+  generateBtn: { borderRadius: 14, paddingVertical: 13, alignItems: 'center', marginTop: 14 },
+  generateBtnText: { color: '#fff', fontSize: 15, fontWeight: '800' },
   tabs: { flexDirection: 'row', gap: 8, marginBottom: 20 },
   tab: { flex: 1, paddingVertical: 10, borderRadius: 12, alignItems: 'center', borderWidth: 1 },
   tabText: { fontSize: 13, fontWeight: '700' },

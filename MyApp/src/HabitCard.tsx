@@ -61,8 +61,7 @@ export function HabitCard({ habit, onComplete, onDelete }: Props) {
       }
     } else {
       if (done) {
-        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        onComplete(habit, 0);
+        return;
       } else {
         const newCount = count + 1;
         animateTap();
